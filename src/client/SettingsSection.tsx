@@ -12,10 +12,10 @@
  * Every control writes straight through to the persisted store, except the
  * sound and text libraries, which live in the host (a folder and a JSON file).
  */
-import { useEffect, useState, useSyncExternalStore } from 'react'
-import type { ReactNode } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { DEFAULT_SETTINGS, REMINDER_MODES, type NotifyMode, type NotifySettings, type PluginLanguage, type ReminderMode, type SoundId, type SoundLibrary } from '../types.ts'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { ReactElement, ReactNode } from 'react'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { DEFAULT_SETTINGS, REMINDER_MODES, SUBAGENT_MODES, type NotifyMode, type NotifySettings, type PluginLanguage, type ReminderMode, type SoundId, type SoundLibrary, type SubagentMode } from '../types.ts'
 import {
   SCENARIO_IDS,
   type NotifyScenario,
@@ -27,6 +27,7 @@ import { shortScenarioKey } from './notifier.ts'
 import { SoundPicker } from './SoundPicker.tsx'
 import { TextPicker } from './TextPicker.tsx'
 import { TextManager } from './TextManager.tsx'
+import { ChannelManager } from './ChannelManager.tsx'
 import { scenarioEnabled } from './decision.ts'
 import type { SettingsStore } from './settings.ts'
 import type { TextStore } from './texts.ts'
@@ -95,7 +96,7 @@ function Toggle(props: {
   desc?: string
   disabled?: boolean
   onChange: (checked: boolean) => void
-}): JSX.Element {
+}): ReactElement {
   return (
     <div className={props.disabled === true ? 'dsh_notify_row dsh_notify_rowDisabled' : 'dsh_notify_row'}>
       <input
@@ -123,7 +124,7 @@ function Collapse(props: {
   open: boolean
   onToggle: () => void
   children: ReactNode
-}): JSX.Element {
+}): ReactElement {
   return (
     <div className="dsh_notify_customRow dsh_notify_collapse">
       <button
@@ -168,6 +169,13 @@ const MODES: ReadonlyArray<{ value: NotifyMode; labelKey: NotifyKey; descKey: No
   { value: 'both', labelKey: 'settings.mode.both', descKey: 'settings.mode.bothDesc' },
   { value: 'notify', labelKey: 'settings.mode.notify', descKey: 'settings.mode.notifyDesc' },
   { value: 'sound', labelKey: 'settings.mode.sound', descKey: 'settings.mode.soundDesc' },
+]
+
+/** The subagent gears, in presentation order; SUBAGENT_MODES is the domain. */
+const SUBAGENT_GEARS: ReadonlyArray<{ value: SubagentMode; labelKey: NotifyKey; descKey: NotifyKey }> = [
+  { value: 'silent', labelKey: 'settings.situations.subagentSilent', descKey: 'settings.situations.subagentSilentDesc' },
+  { value: 'quiet', labelKey: 'settings.situations.subagentQuiet', descKey: 'settings.situations.subagentQuietDesc' },
+  { value: 'all', labelKey: 'settings.situations.subagentAll', descKey: 'settings.situations.subagentAllDesc' },
 ]
 
 /** The locale key of each selectable sound; an unknown id falls back to the first. */
@@ -269,7 +277,7 @@ const LANGUAGE_OPTIONS: readonly { readonly value: PluginLanguage; readonly labe
  * @param props - section props supplied by the settings slot.
  * @returns the rendered section.
  */
-export function NotifySettingsSection(props: NotifySectionProps): JSX.Element {
+export function NotifySettingsSection(props: NotifySectionProps): ReactElement {
   const settings = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
   // The plugin's own language: a store choice, or the DSH locale while it is
   // "auto". Subscribing to both is what makes the toggle (and a DSH language
@@ -286,6 +294,13 @@ export function NotifySettingsSection(props: NotifySectionProps): JSX.Element {
   const [renameDraft, setRenameDraft] = useState('')
   const [soundsOpen, setSoundsOpen] = useState(false)
   const [textsOpen, setTextsOpen] = useState(false)
+  const [reminderOpen, setReminderOpen] = useState(false)
+  const reminderPicker = useRef<HTMLDivElement | null>(null)
+  // The test button fires one fresh host PowerShell toast per click with no
+  // throttle on the host side, so a burst of clicks spawns a pile of children
+  // and looks like "nothing happened". Debounce: one click per cooldown window,
+  // and show the wait so a second press is obviously ignored.
+  const [testBusy, setTestBusy] = useState(false)
   const t = props.tr
   const readCache = props.cacheInfo
   const wipeCache = props.clearCache
@@ -304,6 +319,26 @@ export function NotifySettingsSection(props: NotifySectionProps): JSX.Element {
       setLibrary(next)
     }, () => undefined)
   }, [readCache, readLibrary])
+
+  // The reminder-style popover closes like the other pickers: outside click or
+  // Escape. A native select cannot be used here — this shell paints its popup
+  // with invisible options (also on DSH's own read-aloud picker).
+  useEffect(() => {
+    if (!reminderOpen) return undefined
+    const onPointerDown = (event: MouseEvent): void => {
+      const node = reminderPicker.current
+      if (node !== null && event.target instanceof Node && !node.contains(event.target)) setReminderOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setReminderOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [reminderOpen])
 
   /**
    * The display label of one sound id.
@@ -489,12 +524,15 @@ export function NotifySettingsSection(props: NotifySectionProps): JSX.Element {
           <button
             type="button"
             className="dsh_notify_button"
-            disabled={!formEnabled}
+            disabled={!formEnabled || testBusy}
             onClick={() => {
+              if (testBusy) return
+              setTestBusy(true)
               props.sendTest()
+              window.setTimeout(() => setTestBusy(false), 2000)
             }}
           >
-            {t('settings.test.button')}
+            {testBusy ? t('settings.test.sending') : t('settings.test.button')}
           </button>
           <div className="dsh_notify_rowDesc">{t('settings.test.desc')}</div>
         </div>
@@ -540,6 +578,35 @@ export function NotifySettingsSection(props: NotifySectionProps): JSX.Element {
               }}
             />
           ))}
+          <Toggle
+            id="dsh-notify-silence-mnemon-idle-review"
+            checked={settings.silenceMnemonIdleReview}
+            disabled={!formEnabled || !settings.notifyCompleted}
+            label={t('settings.silenceMnemonIdleReview')}
+            desc={t('settings.silenceMnemonIdleReviewDesc')}
+            onChange={silenceMnemonIdleReview => { props.set({ silenceMnemonIdleReview }) }}
+          />
+        </div>
+        <div className="dsh_notify_subcard">
+          <div className="dsh_notify_subcardTitle">{t('settings.situations.subagentTitle')}</div>
+          <div className="dsh_notify_rowDesc">{t('settings.situations.subagentDesc')}</div>
+          {SUBAGENT_GEARS.map(gear => (
+            <label key={gear.value} className={formEnabled ? 'dsh_notify_modeRow' : 'dsh_notify_modeRow dsh_notify_modeRowDisabled'}>
+              <input
+                type="radio"
+                name="dsh-notify-subagent-mode"
+                disabled={!formEnabled}
+                checked={settings.subagentMode === gear.value}
+                onChange={() => {
+                  props.set({ subagentMode: gear.value })
+                }}
+              />
+              <span className="dsh_notify_modeText">
+                <span className="dsh_notify_rowLabel">{t(gear.labelKey)}</span>
+                <span className="dsh_notify_rowDesc">{t(gear.descKey)}</span>
+              </span>
+            </label>
+          ))}
         </div>
         <div className="dsh_notify_subcard">
           <div className="dsh_notify_subcardTitle">{t('settings.situations.pendingTitle')}</div>
@@ -557,6 +624,30 @@ export function NotifySettingsSection(props: NotifySectionProps): JSX.Element {
               }}
             />
           ))}
+        </div>
+        <div className="dsh_notify_subcard">
+          <div className="dsh_notify_subcardTitle">{t('settings.situations.viewedTitle')}</div>
+          <div className="dsh_notify_rowDesc">{t('settings.situations.viewedDesc')}</div>
+          <Toggle
+            id="dsh-notify-notifyForeground"
+            checked={settings.notifyForeground}
+            disabled={!formEnabled}
+            label={t('settings.situations.foregroundLabel')}
+            desc={t('settings.situations.foregroundLabelDesc')}
+            onChange={checked => {
+              props.set({ notifyForeground: checked })
+            }}
+          />
+          <Toggle
+            id="dsh-notify-notifyViewedUnfocused"
+            checked={settings.notifyForeground || settings.notifyViewedUnfocused}
+            disabled={!formEnabled || settings.notifyForeground}
+            label={t('settings.situations.viewedLabel')}
+            desc={t('settings.situations.viewedLabelDesc')}
+            onChange={checked => {
+              props.set({ notifyViewedUnfocused: checked })
+            }}
+          />
         </div>
       </div>
 
@@ -633,18 +724,54 @@ export function NotifySettingsSection(props: NotifySectionProps): JSX.Element {
             <div className="dsh_notify_remindRow">
               <span className="dsh_notify_remindLabel">{t('settings.remind.modeLabel')}</span>
               <div className="dsh_notify_remindControl">
-                <select
-                  className="dsh_notify_select"
-                  disabled={!formEnabled}
-                  value={settings.reminderMode}
-                  onChange={event => {
-                    props.set({ reminderMode: event.target.value as ReminderMode })
-                  }}
-                >
-                  {REMINDER_MODES.map(mode => (
-                    <option key={mode} value={mode}>{t(REMIND_MODE_KEYS[mode])}</option>
-                  ))}
-                </select>
+                {/*
+                  A self-drawn picker, not a native <select>: the 0.3.0 shell
+                  paints a native select's popup with invisible options (also on
+                  DSH's own read-aloud picker). This panel is ours, so every
+                  option is readable and the active one carries a check mark.
+                */}
+                <div className="dsh_notify_picker dsh_notify_remindPicker" ref={reminderPicker}>
+                  <button
+                    type="button"
+                    className="dsh_notify_pickerTrigger"
+                    aria-haspopup="listbox"
+                    aria-expanded={reminderOpen}
+                    disabled={!formEnabled}
+                    onClick={() => {
+                      setReminderOpen(!reminderOpen)
+                    }}
+                  >
+                    <span className="dsh_notify_pickerValue">{t(REMIND_MODE_KEYS[settings.reminderMode])}</span>
+                    <span className="dsh_notify_pickerCaret" aria-hidden="true" />
+                  </button>
+                  {!reminderOpen ? null : (
+                    <div
+                      className="dsh_notify_pickerPanel dsh_notify_remindPanel"
+                      role="listbox"
+                      aria-label={t('settings.remind.modeLabel')}
+                    >
+                      {REMINDER_MODES.map(mode => (
+                        <button
+                          key={mode}
+                          type="button"
+                          role="option"
+                          aria-selected={settings.reminderMode === mode}
+                          className={'dsh_notify_pickerOption dsh_notify_remindOption'
+                            + (settings.reminderMode === mode ? ' is-selected' : '')}
+                          onClick={() => {
+                            props.set({ reminderMode: mode })
+                            setReminderOpen(false)
+                          }}
+                        >
+                          <span className="dsh_notify_remindCheck" aria-hidden="true">
+                            {settings.reminderMode === mode ? '✓' : ''}
+                          </span>
+                          <span className="dsh_notify_remindOptionLabel">{t(REMIND_MODE_KEYS[mode])}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 {settings.reminderMode === 'repeat' ? (
                   <>
                     <span className="dsh_notify_remindHint">{t('settings.remind.every')}</span>
@@ -867,6 +994,34 @@ export function NotifySettingsSection(props: NotifySectionProps): JSX.Element {
             onDelete={(scenario, id) => props.texts.remove(scenario, id)}
           />
         </Collapse>
+      </div>
+
+      <div className="dsh_notify_card">
+        <div className="dsh_notify_cardTitle">{t('settings.push.title')}</div>
+        <div className="dsh_notify_cardDesc">{t('settings.push.desc')}</div>
+        <div className="dsh_notify_subcard">
+          <Toggle
+            id="dsh-notify-pushNotifyForeground"
+            checked={settings.pushNotifyForeground}
+            disabled={!formEnabled}
+            label={t('settings.push.foregroundLabel')}
+            desc={t('settings.push.foregroundLabelDesc')}
+            onChange={checked => {
+              props.set({ pushNotifyForeground: checked })
+            }}
+          />
+          <Toggle
+            id="dsh-notify-pushNotifyViewedUnfocused"
+            checked={settings.pushNotifyForeground || settings.pushNotifyViewedUnfocused}
+            disabled={!formEnabled || settings.pushNotifyForeground}
+            label={t('settings.push.viewedLabel')}
+            desc={t('settings.push.viewedLabelDesc')}
+            onChange={checked => {
+              props.set({ pushNotifyViewedUnfocused: checked })
+            }}
+          />
+        </div>
+        <ChannelManager t={props.tr as unknown as (key: string, params?: Record<string, string>) => string} />
       </div>
 
     </section>

@@ -27,8 +27,15 @@ clicking it brings the DSH window back to the front.
   (`GET /dsh-notify/debug`) instead of failing silently.
 - **Custom sounds can be renamed** from the "Custom sounds" card, Chinese names included; every situation using the
   file follows the new name.
-- **Compatibility.** Verified on DSH desktop **0.2.2-rc.1** (plugin loading, projection delivery, host
-  toast, diagnostics and text-template routes). The declared range is unchanged (`>=0.2.0-rc.2 <0.3.0-0`).
+- **Compatibility.** Re-verified on DSH desktop **0.3.0-rc.1** with plugin 0.3.0 on 2026-12-13: the smoke gate
+  is green (typecheck, 23 files / 157 tests, build, smoke), the host and client halves load, the `notify`
+  projection is delivered, every host route answers, and the host toast channel raises a toast
+  ([evidence](docs/acceptance/2026-12-13-dsh-0.3.0-rc.1-compat.md)). The client half runs on the shell's React 19
+  module table. The real unfocused turn-end end-to-end was last verified on 0.2.2-rc.3
+  ([evidence](docs/acceptance/2026-11-14-dsh-0.2.2-rc.3-compat.md)); the per-situation sound/text picks, the
+  reminder styles, custom-sound import and the language switch were last exercised on 0.2.2-rc.1
+  ([evidence](docs/acceptance/2026-11-06-bilingual-ui.md)). The declared range is now `^0.3.0-rc.1` in the
+  top-level `engines.dsh`.
 
 ## What you get
 
@@ -36,6 +43,11 @@ clicking it brings the DSH window back to the front.
   requests, questions, plan reviews, and one nudge for a wait that drags on.
 - **Quiet when you are there** — nothing pops while the DSH window has focus, and each event notifies
   once (three-second de-duplication).
+- **Three subagent gears** — how a background subagent session notifies: never notify / silent on finish but
+  notify while waiting (default) / notify like the main session. The default keeps one delegation from
+  storming, while a child that really stops for an approval or a question still reaches you. The gear mutes
+  each subagent's **own** signals — it is not a task-tree aggregation, so a root that finishes while its
+  children are still running is not held back for them.
 - **A sound and a text per situation** — nine situations (five turn ends, three waits, one reminder),
   each with its own sound and its own popup text; each situation can store up to three custom texts, and
   every row has a Preview button that shows and plays exactly what it will do.
@@ -49,7 +61,7 @@ clicking it brings the DSH window back to the front.
   notifications or come back to the window.
 - **Click to come back** — the toast raises the DSH window; it deliberately does not jump to the session.
 
-Requirements: Windows and the DSH desktop app (profile `desktop`), runtime 0.2.x. `ffmpeg` on `PATH` is
+Requirements: Windows and the DSH desktop app (profile `desktop`), runtime 0.3.x. `ffmpeg` on `PATH` is
 optional and only used to transcode custom sounds that are not `.wav`.
 
 ## Install
@@ -98,6 +110,8 @@ What "Send a test notification" raises:
 | Group | Switches |
 |---|---|
 | A session ends | Completed / Error / Aborted / Blocked / Token limit reached (each row carries an example) |
+| Silence completed Mnemon idle reviews | On by default. Skips the popup, sound **and external push** when an automatic Mnemon `spawn` review succeeds — the desktop toast and the push channels decide from the same signal, so neither can fire while the other is silent. The review and writeback still run, and your existing settings apply to failures, requests for input, and conversations you run yourself. |
+| Subagent sessions | Three gears: never notify / silent on finish but notify while waiting (default) / notify like the main session |
 | Waiting on you | Waiting for approval / an answer / a plan review (each row carries an example) |
 
 <img src="https://raw.githubusercontent.com/paleech0/dsh-notify-desktop/main/docs/images/settings-situations-en.png" width="620" alt="Card 2, Notify me in which of these situations: the session-ends group and the waiting-on-you group">
@@ -185,21 +199,99 @@ and a corrupt file reads as an empty library instead of crashing. The settings s
 when a template is deleted the situation falls back to the default text. **Restart the app after editing
 this file by hand** — the client loads it once at start-up.
 
+## External push (21 channels)
+
+Besides the Windows toast, the same notification can go out to your phone / chat / mailbox (the
+multi-channel push that 青龙 / MAA / 三月七小助手 have). In **Settings → Notifications → "External push"**,
+use **Add channel**, pick a type, fill the fields and save; **Test** checks one channel, **Test all** checks
+every enabled one. Channels are delivered independently, so one failure never blocks the rest.
+
+**When it fires.** Push rides the same decision as the toast: only when the situation "should notify" **and
+DSH is not in the foreground** — nothing bombards you while you are at the computer. The master switch,
+per-situation switches, subagent gears and the viewed-session switch all apply.
+
+**Where it lives.** Channels and secrets are stored in `%LOCALAPPDATA%\dsh-notify\channels.json` (never in
+the browser's localStorage), written via a temp file plus a rename. Restart the app after editing it by hand.
+
+**What never reaches the renderer.** Every credential-bearing field is held only on the host: the field
+metadata marks it `secret`, the host answers the renderer with a `secretConfigured` boolean instead of the
+value, and the host re-applies the stored value when an edit leaves the field blank. This covers a token
+(Bark / Telegram / ntfy / Gotify / WxPusher / PushDeer / Qmsg / KOOK / Matrix / Pushover / WeCom / SMTP
+password), a signing secret (DingTalk / Feishu), and every user-controlled endpoint URL — DingTalk
+(`access_token` in the query), Feishu (hook credential in the path), Slack, Discord, the generic webhook's
+`url` and `headers` (which may hold `Authorization` / an API key), and each channel's `server` / API-base /
+endpoint field (Bark, Telegram, ntfy, Gotify, PushDeer, MeoW, OneBot, Matrix), which may carry a credential in
+its userinfo (`https://user:pass@host`), a query parameter, or a path segment. A credential never appears in
+page memory, a log line, a receipt, or a diagnostic message.
+
+**What to fill per channel.** `*` = required; the rest may stay empty.
+
+| Channel | Required | Optional | Notes / example |
+|---|---|---|---|
+| Auto detect | paste anything* | — | Guesses from the host/prefix: group-bot URL, Server酱 key, Bark key, ntfy topic, any https → generic webhook; if it cannot tell, it tells you to pick a type |
+| Generic Webhook | URL* | headers (JSON) | POST `{title,message,level,scenario,source,timestamp}`; 2xx = success |
+| Bark | device key* | server/sound/group | server defaults to `https://api.day.app` |
+| ServerChan | SendKey* | — | `SCT…` (Turbo → `sctapi.ftqq.com`) or `sctp…` (Server酱³ → `{uid}.push.ft07.com`); copy the key from https://sct.ftqq.com |
+| PushPlus | token* | topic | `www.pushplus.plus` |
+| WeCom | webhook key* | — | group-bot key |
+| DingTalk | URL* | signing secret | bot webhook; signing added when a secret is set |
+| Feishu | URL* | signing secret | custom-bot webhook; signing added when a secret is set |
+| Telegram | bot token* / chat id* | API base | defaults to `https://api.telegram.org` |
+| ntfy | topic* | server/token | defaults to `https://ntfy.sh` |
+| Gotify | server* / token* | priority | e.g. `https://gotify.example.com` |
+| Slack | URL* | — | incoming webhook |
+| Discord | URL* | — | webhook |
+| WxPusher | appToken* | UID / topic IDs | UID for one user; comma-separated topic IDs to broadcast |
+| PushDeer | pushKey* | server | defaults to `https://api2.pushdeer.com` |
+| Qmsg | Qmsg key* | target QQ | `qmsg.zendee.cn` |
+| MeoW | nickname* | server | defaults to `https://api.chuckfang.com` |
+| KOOK | token* / target id* | — | bot token + channel/user id |
+| OneBot (QQ) | server* / target* | message type | go-cqhttp etc.; `http://127.0.0.1:5700`; private/group + QQ/group id |
+| Matrix | server* / room id* / token* | — | room like `!abc:example.com` + access token |
+| Pushover | token* / user key* | — | application token + user key |
+| Email (SMTP) | host* / port* / from* / to* | encryption/user/pass | 465=ssl, 587=starttls, 25=none; `to` comma separated |
+
+**Each channel can also be customized on its own:**
+
+- **Situations** — tick which situations this channel receives (completed / error / waiting for approval…); none = all. E.g. send only errors to an on-call group.
+- **Title/body template (optional)** — a per-channel wording override; leave empty to inherit the "Notification setup" default text; same placeholders `{工作区} {状态} {内容} {分钟}`.
+- **Markdown** — WeCom / DingTalk / Feishu send markdown when ticked (WeCom `msgtype=markdown`, DingTalk markdown message, Feishu card markdown).
+- **Webhook custom JSON body (generic Webhook only)** — your own JSON shape, with `{title} {body} {level} {scenario} {source} {timestamp}` plus `{工作区} {状态} {内容} {分钟}`; values are JSON-escaped, and a template that does not render to valid JSON is reported as an error. Empty = the default envelope.
+
+**SMTP encryption.** `ssl` = implicit TLS on 465; `starttls` = plain on 587 then upgrade to TLS; `none` =
+plain. Authentication uses AUTH LOGIN (username + password).
+
+**The config file looks like this** (you normally never edit it by hand — the UI is enough):
+
+```json
+{
+  "version": 1,
+  "channels": [
+    { "id": "ch_a1b2c3d4e5f6", "type": "bark", "enabled": true, "label": "My iPhone",
+      "fields": { "deviceKey": "your-key", "server": "", "sound": "", "group": "dsh" } },
+    { "id": "ch_f6e5d4c3b2a1", "type": "dingtalk", "enabled": true, "label": "DingTalk group",
+      "fields": { "url": "https://oapi.dingtalk.com/robot/send?access_token=…", "secret": "SEC…" } }
+  ]
+}
+```
+
 ## Compatibility
 
 | | |
 |---|---|
-| Verified on | DSH desktop **0.2.2-rc.1**: plugin loading, projection delivery, host toast, diagnostics and text-template routes, plus the settings page's Chinese/English switch ([evidence](docs/acceptance/2026-11-06-bilingual-ui.md)); earlier runs — 0.2.1-rc.5 (toast identity) and rc.3 / rc.2 / 0.2.0-rc.2 — are kept in `docs/acceptance/` |
-| Declared range | `>=0.2.0-rc.2 <0.3.0-0` (the loader's semver gate) — this lets the loader **accept** the whole 0.2 line from 0.2.0-rc.2 on, prereleases included; **only the versions verified above are tested — anything else inside the range is allowed but not guaranteed**. 0.2.0-rc.1 and older, and 0.3.x, are outside it |
+| Verified on | DSH desktop **0.3.0-rc.1** (plugin 0.3.0, 2026-12-13): smoke gate green (typecheck, 23 files / 157 tests, build, smoke), host and client loading, projection delivery, every host route, and the host toast channel ([evidence](docs/acceptance/2026-12-13-dsh-0.3.0-rc.1-compat.md)); the client bundle runs on the shell's React 19.3 module table; the real unfocused turn-end end-to-end was last verified on 0.2.2-rc.3 ([evidence](docs/acceptance/2026-11-14-dsh-0.2.2-rc.3-compat.md)); the per-situation sound/text picks, the reminder styles, custom-sound import and the language switch were last exercised on 0.2.2-rc.1 ([evidence](docs/acceptance/2026-11-06-bilingual-ui.md)); earlier runs are kept in `docs/acceptance/` |
+| Declared range | `^0.3.0-rc.1` in the top-level `engines.dsh`, the field the loader reads first — this **accepts** every 0.3.x release from rc.1 on, prereleases included; **only the version verified above is tested — anything else inside the range is allowed but not guaranteed**. 0.2.x is outside it |
 | Platform | Windows desktop profile only; the web profile has no toast channel and is untested |
-| Seam check | The 0.2.2 runtime image ships no `.d.ts`; every seam used here was checked against its compiled JS and still matches |
+| Seam check | The 0.3.0 runtime image ships no `.d.ts` either; every seam used here was re-checked against the `dsh-v0.3.0-rc.1` source tree and the published 0.3.0-rc.1 type packages, and the built bundle loads on 0.3.0-rc.1 |
 
-The compatibility claim lives in both `dsh.engines.dsh` and `peerDependencies.@deepseek-ai/dsh` (kept
-identical). The loader checks it with `semver.satisfies(runtime, range, { includePrerelease: true })`; a
-mismatch makes it skip the plugin rather than load it. On another runtime, grant an exemption:
+The compatibility claim lives in the top-level `engines.dsh` (`^0.3.0-rc.1`) and is mirrored in
+`peerDependencies.@deepseek-ai/dsh`. A `dsh.engines` object is **not** read by the loader — the 0.2.x manifest
+declared the range there, which is why 0.3.0 skipped the bundle. The loader checks the range with
+`semver.satisfies(runtime, range, { includePrerelease: true })`; a mismatch makes it skip the plugin rather than
+load it. On another runtime, grant an exemption:
 
 ```powershell
-dsh.cmd plugin --profile desktop allow-version dsh-notify-desktop@0.2.1 --dsh-version <your-version> --accept-risk
+dsh.cmd plugin --profile desktop allow-version dsh-notify-desktop@0.3.0 --dsh-version <your-version> --accept-risk
 ```
 
 ## How it works

@@ -22,14 +22,21 @@
   `.wav.part` 这个后缀，于是 mp3 / flac 等格式静音、也不生成缓存。现已修正；同时宿主在子进程异常退出时会把错误写进
   诊断环（`GET /dsh-notify/debug`），不再无声失败。
 - **自定义音效可以重命名**：在「自定义音效」里点「重命名」，支持中文名；正在使用它的情况会自动改成新名字。
-- **兼容性**：在 DSH 桌面端 **0.2.2-rc.1** 实测通过（插件加载、会话投影、宿主 Toast、诊断与文本模板路由）；
-  声明范围不变（`>=0.2.0-rc.2 <0.3.0-0`）。
+- **兼容性**：在 DSH 桌面端 **0.3.0-rc.1** 上用插件 0.3.0 复核通过（2026-12-13）：工程闸门全绿（typecheck、
+  23 文件 / 157 测试、build、smoke）、宿主与客户端加载、会话投影投递、宿主路由全部应答、宿主 Toast 通道正常
+  （[证据](docs/acceptance/2026-12-13-dsh-0.3.0-rc.1-compat.md)）。客户端跑在宿主模块表提供的 React 19 上。
+  无焦点真实回合结束的端到端上次在 0.2.2-rc.3 验证（[证据](docs/acceptance/2026-11-14-dsh-0.2.2-rc.3-compat.md)）；
+  按情况的音效/文本、催办三种样式、自定义音效导入与语言切换最近一次逐项验收在 0.2.2-rc.1
+  （[证据](docs/acceptance/2026-11-06-bilingual-ui.md)）。声明范围改为顶层 `engines.dsh` 里的 `^0.3.0-rc.1`。
 
 ## 它能给你什么
 
 - **该提醒时提醒** —— 回合结束（正常完成 / 出错 / 被中止 / 被阻塞 / Token 上限）、等待审批、等待回答、计划评审，
   以及等待过久时的一条催办。
 - **你在看就不吵** —— DSH 窗口有焦点时一律不弹；同一件事只弹一次（3 秒去重）。
+- **子代理三档** —— 后台子代理（subagent）会话的提醒分三档：**完全不提醒** / **结束时静音、等你时提醒（默认）** /
+  **和主会话一样提醒**。默认那档派活再多也不会连环弹窗，而子代理真停下来等你审批/回答时照常提醒、超时也催办。
+  三档只静默各子代理**自身**的信号——不是整棵任务树的聚合，所以根会话在子代理仍运行时结束不会为等它们而推迟。
 - **每种情况一套音效和文字** —— 九个情况（五个结束原因、三种等待、一个催办）各自挑音效、各自选弹窗文本；
   每个情况可以保存最多 3 套自定义文本，每行都能先点「预览效果」看/听。
 - **中英双语** —— 插件界面和弹窗文本可以单独切到中文或 English，也可以跟随 DSH 的界面语言。
@@ -39,7 +46,7 @@
 - **不会一直响** —— 文件类音效最长 8 秒；关掉总开关、切到「仅通知」、或切回 DSH 窗口，正在响的**立刻停**。
 - **点击回前台** —— 通知只把窗口拉回前台，**刻意不跳转会话**（更可预测）。
 
-**环境要求**：Windows + DSH 桌面端（profile `desktop`），运行时 0.2.x。`ffmpeg` 可选（仅用于把非 `.wav` 的自定义音效转码），
+**环境要求**：Windows + DSH 桌面端（profile `desktop`），运行时 0.3.x。`ffmpeg` 可选（仅用于把非 `.wav` 的自定义音效转码），
 放在 `PATH` 里即可。
 
 ## 安装
@@ -87,6 +94,8 @@
 | 分组 | 开关 |
 |---|---|
 | 会话结束 | 正常完成 / 出错 / 被中止 / 被阻塞 / 达到 Token 上限（每行附一句例子） |
+| 静默 Mnemon 自动空闲审查的完成提醒 | 默认开启。仅跳过由 Mnemon 创建的自动 `spawn` 审查正常结束时的弹窗、提示音**和外部推送**——桌面 Toast 与推送通道由同一信号决策，不会一个静默另一个还发。审查和记忆写回照常运行，错误、等待操作和手动对话仍按各自的通知设置处理。 |
+| 子代理会话 | 三档单选：完全不提醒 / 结束时静音、等你时提醒（默认）/ 和主会话一样提醒 |
 | 等待你确认 | 等待审批 / 等待回答 / 等待计划评审（每行附一句例子） |
 
 <img src="https://raw.githubusercontent.com/paleech0/dsh-notify-desktop/main/docs/images/settings-situations-zh.png" width="620" alt="卡二「选择接收以下哪种情况的通知」：会话结束与等待你确认两组开关">
@@ -162,21 +171,84 @@ scoop install ffmpeg           # 已装 Scoop
 按情况分组、每个情况最多 3 套；写入走临时文件 + rename，损坏时按空库处理不会崩。设置里只存"当前用哪一套"的 id；
 模板被删掉时该情况自动回退默认文本。**手动编辑这个文件后需要重启桌面端**（客户端启动时加载一次）。
 
+## 外部推送（21 渠道）
+
+除了 Windows Toast，同一条通知还能推到手机 / 聊天软件 / 邮箱（青龙、MAA、三月七小助手那套多路推送）。
+在 **设置 → 通知 → 「外部推送」** 卡里「添加渠道」，选类型、填字段、保存；「测试」单测一个渠道，「全部测试」测所有启用渠道。
+每个渠道独立投递，一条失败不影响其它。
+
+**触发规则。** 推送和 Toast 同源：只有"该提醒"且 **DSH 不在前台**时才推——人在电脑前不会轰炸；总开关、各情况、子代理、当前会话开关都生效。
+
+**存在哪里。** 渠道和密钥保存在 `%LOCALAPPDATA%\dsh-notify\channels.json`（不进浏览器 localStorage），写入走临时文件 + rename。手动改文件后需重启桌面端。
+
+**什么不会到渲染层。** 所有带凭据的字段只存宿主侧：字段元数据标 `secret`，宿主只回 `secretConfigured` 布尔而不是值，编辑留空时宿主重新套用已存值。这覆盖 token（Bark / Telegram / ntfy / Gotify / WxPusher / PushDeer / Qmsg / KOOK / Matrix / Pushover / WeCom / SMTP 密码）、签名密钥（钉钉 / 飞书）、以及每个用户可控的 endpoint URL——钉钉（query 里的 `access_token`）、飞书（路径里的 hook 凭据）、Slack、Discord、通用 webhook 的 `url` 和 `headers`（可能含 `Authorization` / API key），以及各渠道的 `server` / API 地址 / endpoint 字段（Bark、Telegram、ntfy、Gotify、PushDeer、MeoW、OneBot、Matrix），它们可能把凭据放进 userinfo（`https://user:pass@host`）、query 参数或路径段。凭据不会出现在页面内存、日志行、回执或诊断消息里。
+
+**逐渠道填什么。** `*` 为必填；其余可留空。
+
+| 渠道 | 必填 | 选填 | 说明 / 示例 |
+|---|---|---|---|
+| 自动识别 | 粘贴任意* | — | 按域名/前缀自己判断：群机器人 URL、Server酱 key、Bark key、ntfy 主题、任意 https → 通用 webhook；识别不了会提示改选具体渠道 |
+| 通用 Webhook | URL* | 请求头(JSON) | POST `{title,message,level,scenario,source,timestamp}`；2xx 即成功 |
+| Bark | 设备 Key* | 服务器/铃声/分组 | 服务器默认 `https://api.day.app` |
+| Server酱 | SendKey* | — | `SCT…`（Turbo → `sctapi.ftqq.com`）或 `sctp…`（Server酱³ → `{uid}.push.ft07.com`）；从 https://sct.ftqq.com 取 key |
+| PushPlus | Token* | 主题 | `www.pushplus.plus` |
+| 企业微信 | Webhook Key* | — | 群机器人的 key |
+| 钉钉 | URL* | 加签密钥 | 机器人 webhook；填密钥自动加签 |
+| 飞书 | URL* | 加签密钥 | 自定义机器人 webhook；填密钥自动加签 |
+| Telegram | Bot Token* / Chat ID* | API 地址 | 默认 `https://api.telegram.org` |
+| ntfy | 主题* | 服务器/Token | 默认 `https://ntfy.sh` |
+| Gotify | 服务器* / Token* | 优先级 | 如 `https://gotify.example.com` |
+| Slack | URL* | — | incoming webhook |
+| Discord | URL* | — | webhook |
+| WxPusher | AppToken* | UID / 主题 ID | UID 单推；主题 ID 逗号分隔广播 |
+| PushDeer | PushKey* | 服务器 | 默认 `https://api2.pushdeer.com` |
+| Qmsg酱 | Qmsg Key* | 收件 QQ | `qmsg.zendee.cn` |
+| MeoW | 昵称* | 服务器 | 默认 `https://api.chuckfang.com` |
+| KOOK | Token* / 目标 ID* | — | 机器人 token + 频道/用户 id |
+| OneBot (QQ) | 服务器* / 目标* | 消息类型 | go-cqhttp 等；`http://127.0.0.1:5700`；private/group + QQ/群号 |
+| Matrix | 服务器* / 房间 ID* / Token* | — | 房间如 `!abc:example.com` + access token |
+| Pushover | Token* / 用户 Key* | — | application token + user key |
+| 邮件 (SMTP) | 服务器* / 端口* / 发件人* / 收件人* | 加密/用户名/密码 | 465=ssl、587=starttls、25=none；收件人逗号分隔 |
+
+**每个渠道还能单独定制：**
+
+- **适用情况** —— 勾选这个渠道只接收哪些情况（正常完成/出错/等待审批…）；一个都不勾 = 全部。比如只让「出错」推到值班群。
+- **标题/正文模板（可选）** —— 给这个渠道单独一套文案，留空就沿用「通知自定义」里的默认文本；占位符同默认文本 `{工作区} {状态} {内容} {分钟}`。
+- **Markdown 富文本** —— 企微 / 钉钉 / 飞书勾上后按 markdown 发送（企业微信 `msgtype=markdown`、钉钉 markdown 消息、飞书卡片 markdown）。
+- **Webhook 自定义 JSON body（仅通用 Webhook）** —— 用自己的 JSON 结构，占位符 `{title} {body} {level} {scenario} {source} {timestamp}` 以及 `{工作区} {状态} {内容} {分钟}`；值自动做 JSON 转义，渲染后不是合法 JSON 会报错。留空则用默认结构。
+
+**SMTP 加密。** `ssl` = 465 隐式 TLS；`starttls` = 587 先明文再升级 TLS；`none` = 明文。认证用 AUTH LOGIN（用户名 + 密码）。
+
+**配置文件长这样**（一般不用手改，界面填即可）：
+
+```json
+{
+  "version": 1,
+  "channels": [
+    { "id": "ch_a1b2c3d4e5f6", "type": "bark", "enabled": true, "label": "我的 iPhone",
+      "fields": { "deviceKey": "你的key", "server": "", "sound": "", "group": "dsh" } },
+    { "id": "ch_f6e5d4c3b2a1", "type": "dingtalk", "enabled": true, "label": "钉钉群",
+      "fields": { "url": "https://oapi.dingtalk.com/robot/send?access_token=…", "secret": "SEC…" } }
+  ]
+}
+```
+
 ## 兼容性
 
 | | |
 |---|---|
-| 实测版本 | DSH 桌面端 **0.2.2-rc.1**：插件加载、会话投影、宿主 Toast、诊断与文本模板路由，以及设置页的中英切换实测通过（[证据](docs/acceptance/2026-11-06-bilingual-ui.md)）；更早的 0.2.1-rc.5（Toast 身份自适应）与 rc.3 / rc.2 / 0.2.0-rc.2 记录见 `docs/acceptance/` |
-| 声明范围 | `>=0.2.0-rc.2 <0.3.0-0`（semver 加载闸门）—— 表示**加载器会放行**从 0.2.0-rc.2 起的整条 0.2 线（含预发布）；**只有上表实测版本经过验证，范围内其它版本不保证**。0.2.0-rc.1 及更早、0.3.x 不在范围内 |
+| 实测版本 | DSH 桌面端 **0.3.0-rc.1**（插件 0.3.0，2026-12-13）：工程闸门全绿（typecheck / 23 文件 157 测试 / build / smoke）、宿主与客户端加载、会话投影投递、宿主路由全部应答、宿主 Toast 通道正常（[证据](docs/acceptance/2026-12-13-dsh-0.3.0-rc.1-compat.md)）；客户端 bundle 跑在宿主 React 19.3 模块表上；无焦点真实回合结束上次在 0.2.2-rc.3 验证（[证据](docs/acceptance/2026-11-14-dsh-0.2.2-rc.3-compat.md)）；按情况音效/文本、催办三种样式、自定义音效导入与语言切换最近一次逐项验收在 0.2.2-rc.1（[证据](docs/acceptance/2026-11-06-bilingual-ui.md)）；更早记录见 `docs/acceptance/` |
+| 声明范围 | 顶层 `engines.dsh` 的 `^0.3.0-rc.1`（加载器优先读这个字段）—— 表示**加载器会放行**从 0.3.0-rc.1 起的整条 0.3 线（含预发布）；**只有上表实测版本经过验证，范围内其它版本不保证**。0.2.x 不在范围内 |
 | 平台 | 仅 Windows 桌面端 profile；web profile 没有 Toast 通道，未验证 |
-| seam 核对 | 0.2.2 运行时镜像不带 `.d.ts`；本插件用到的全部 seam 均按其编译 JS 复核通过 |
+| seam 核对 | 0.3.0 运行时镜像同样不带 `.d.ts`；本插件用到的全部 seam 已按 `dsh-v0.3.0-rc.1` 源码树与 npm 0.3.0-rc.1 类型包复核，并实测构建产物能在 0.3.0-rc.1 上加载 |
 
-兼容声明同时写在 `dsh.engines.dsh` 和 `peerDependencies.@deepseek-ai/dsh`（两处保持一致）；
+兼容声明写在**顶层 `engines.dsh`**（`^0.3.0-rc.1`），并在 `peerDependencies.@deepseek-ai/dsh` 里镜像同一区间。
+`dsh.engines` 这种嵌套对象**宿主不读** —— 0.2.x 的声明就写在那里，所以 0.3.0 直接把整个 bundle 跳过了。
 加载器用 `semver.satisfies(runtime, range, { includePrerelease: true })` 判定，**不匹配会直接跳过该插件**（不加载）。
 运行时不在范围内时，可以显式豁免：
 
 ```powershell
-dsh.cmd plugin --profile desktop allow-version dsh-notify-desktop@0.2.1 --dsh-version <你的版本> --accept-risk
+dsh.cmd plugin --profile desktop allow-version dsh-notify-desktop@0.3.0 --dsh-version <你的版本> --accept-risk
 ```
 
 ## 工作原理

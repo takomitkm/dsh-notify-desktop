@@ -4,6 +4,94 @@ All notable changes to this plugin are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **External push channels: send every notification to your phone / chat / mailbox, too.**
+  A new "External push" card delivers each notification, alongside the Windows toast, to any of
+  21 channels — Bark, Server酱, PushPlus, 企业微信, 钉钉, 飞书, Telegram, ntfy, Gotify, Slack,
+  Discord, WxPusher (uid or topic broadcast), PushDeer, Qmsg酱, MeoW, KOOK, OneBot (QQ), Matrix,
+  Pushover, SMTP and a generic webhook. Each channel is independent (one
+  failure never blocks the rest), and the push rides the same decision as the toast, so it fires
+  exactly when a toast would — i.e. only while DSH is in the background, never while it is
+  focused. The channels and their secrets live host-side in
+  `%LOCALAPPDATA%\dsh-notify\channels.json`, never in the browser. 钉钉 / 飞书 support HMAC
+  signing; SMTP is delivered over Node's built-in `net` / `tls` (implicit TLS on 465 or STARTTLS
+  on 587; no third-party mailer, keeping the host bundle self-contained). Each channel can narrow
+  which situations it receives, override the title/body template, and opt into markdown
+  (WeCom / DingTalk / Feishu); the generic webhook also accepts a custom JSON body template.
+
+- **The session you are currently viewing notifies when DSH is in the background.**
+  When you have a session open in the main pane and DSH is focused, nothing toasts
+  anyway (the existing window-focus suppression covers it). When DSH is in the
+  background, that session now notifies on completion, errors, waits and reminders —
+  you are not looking at it then — unless you turn the new switch
+  (`notifyViewedUnfocused`, default on) off, which mutes it in every situation. The
+  plugin learns which session you are viewing by observing every `openSession`
+  navigation (DSH exposes no "currently open session" signal of its own); the session
+  the app restores at launch is not tracked, but the window is focused then.
+
+- **Background subagent sessions no longer raise a toast storm, with three gears to choose from.**
+  DSH lists every delegated `subagent` session as its own session (`origin: 'subagent'`, hidden from
+  the sidebar by that field), so one delegation that spawns N children used to raise N completion
+  toasts. Card 2 now carries a three-way choice (`subagentMode`):
+  - `quiet` (**default**) — a subagent's finished turn is silent, so one delegation never storms;
+    its approvals, questions and the reminder still notify.
+  - `silent` — nothing at all from a subagent session, including its approvals, questions and
+    reminder; the quietest gear, at the risk of missing a child that really waits on you.
+  - `all` — every subagent session notifies like an ordinary conversation (the pre-0.2.2 behaviour).
+
+  The gate lives in the pure decision function (`subagentMuted`) and only matches rows whose
+  `origin` is `'subagent'`, so an ordinary conversation and a user's own fork are untouched. The
+  diagnostics ring labels a suppressed child turn `-> suppressed (subagent quiet|silent)` and a
+  dropped child wait `-> suppressed (subagent silent)`.
+
+### Fixed
+
+- **"Silence completed Mnemon idle reviews" now also silences the external push.** The desktop toast
+  and the push channels decided from two different triggers, so a successful automatic Mnemon review
+  could be silenced on desktop while the phone push still went out. Both channels now decide from the
+  same trigger, so the Mnemon rule (and every other turn-level rule) can never disagree between them;
+  the two channels still read their own foreground / viewed toggle pair. A scheduler integration
+  test walks the real `apply()` → subscription → `tick()` path and asserts the push stays silent
+  too, with a revert check proving the test catches the old divergence.
+
+## [0.3.0] - 2026-12-13
+
+### Changed
+
+- **DSH desktop 0.3.0-rc.1 compatibility.** The declared requirement now lives in the top-level `engines.dsh`
+  (`^0.3.0-rc.1`), the field the loader reads first. The previous declaration sat in a nested `dsh.engines`
+  object that the loader ignores, so 0.3.0 skipped the bundle and the plugin page reported it as incompatible.
+  0.2.x is no longer accepted; `peerDependencies.@deepseek-ai/dsh` mirrors the same range.
+- **The client half runs on React 19.** The shell provides React 19.3 from the module table, so the bundle now
+  compiles against `@types/react` 19.3: component return types use `ReactElement` instead of the removed global
+  `JSX.Element`, and the slot/locale type imports use the `/client` entry points 0.3.0 recommends.
+- Build and type-check dependencies align with the 0.3.0-rc.1 release (`@deepseek-ai/*` 0.3.0-rc.1,
+  `@deepseek-ai/cordis` 4.2.0, React 19 types). `zod` is pinned to `4.6.6`, the version the published DSH
+  packages depend on: a second zod copy makes the projection schemas incompatible and drives `tsc` past its heap
+  limit.
+- `devDependencies` now declare the DSH peer type packages a fresh checkout needs (agent, attachment, llm,
+  client-store, subagent, workspace, …). A clean `pnpm install` used to leave those imports unresolved, which
+  `skipLibCheck` silently degraded to `any` and broke the projection types; the other checkout only passed
+  because a parent `node_modules` happened to satisfy them.
+
+### Performance
+
+- The session-list publish path is cheaper: a session whose `notify` projection reference is unchanged is skipped
+  entirely, and the dead-session sweep runs only when the id set changed. Measured on 50 sessions / 3000 publishes
+  with unchanged projections: **10.6 µs per publish** (the previous pass cost 38.9 µs).
+- The scan deliberately runs inline from the list subscription rather than on an animation frame or a timer:
+  Chromium stops frames (and throttles timers) while the window is hidden, and a minimized DSH window is exactly
+  when a finished turn must still raise its toast. A deferred scan was measured to silently disable that path
+  during the 0.3.0-rc.1 smoke test, so the optimization stops at the per-publish work, not at when it runs.
+
+### Removed
+
+- `dsh.plugin.json`. Neither the 0.2 nor the 0.3 loader reads it (`package.json` `dsh` is the bundle manifest),
+  and it duplicated fields that could drift.
+
 ## [0.2.5] - 2026-11-07
 
 ### Fixed
